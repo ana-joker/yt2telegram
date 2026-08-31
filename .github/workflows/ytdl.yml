@@ -1,4 +1,4 @@
-name: Video Downloader
+﻿name: Video Downloader
 
 on:
   repository_dispatch:
@@ -73,7 +73,11 @@ jobs:
             if head -n1 cookies_raw.txt 2>/dev/null | grep -q "Netscape HTTP Cookie File"; then
               python3 -c "import sys; fix=lambda p: (lambda d,pref: pref+d+'\t'+('TRUE' if d.startswith('.') else 'FALSE')+'\t'+p[2]+'\t'+p[3]+'\t'+('2147483647' if not p[4].isdigit() or int(p[4])<=0 else p[4])+'\t'+p[5]+'\t'+p[6])((p[0][len('#HttpOnly_'):] if p[0].startswith('#HttpOnly_') else p[0]),('#HttpOnly_' if p[0].startswith('#HttpOnly_') else '')); lines=['# Netscape HTTP Cookie File']; [lines.append(fix(p)) for l in open('cookies_raw.txt', errors='ignore') if l.strip() and (not l.startswith('#') or l.startswith('#HttpOnly_')) for p in [l.strip().split('\t')] if len(p)>=7]; open('cookies.txt', 'w').write('\n'.join(lines)+'\n')"
               rm -f cookies_raw.txt
-              echo "Cookies loaded & sanitized ($(wc -l < cookies.txt) lines)"
+                            echo "Cookies loaded & sanitized ($(wc -l < cookies.txt) lines)"
+              # Health check: warn if sessionid/csrftoken near expiry or missing
+              if grep -q "sessionid" cookies.txt; then echo "✅ Instagram sessionid present"; else echo "⚠️ Instagram sessionid MISSING - Instagram will fail"; fi
+              if grep -q "LOGIN_INFO" cookies.txt; then echo "✅ YouTube LOGIN_INFO present"; else echo "⚠️ YouTube LOGIN_INFO MISSING - YouTube will fail on runner"; fi
+              if grep -q "c_user" cookies.txt; then echo "✅ Facebook c_user present"; else echo "⚠️ Facebook c_user MISSING"; fi
             else
               echo "WARNING: cookies.txt not valid Netscape format"
               rm -f cookies_raw.txt cookies.txt
@@ -165,7 +169,7 @@ jobs:
                 yt-dlp --impersonate Chrome --user-agent "$UA" --restrict-filenames --yes-playlist --ignore-errors \
                   --remote-components ejs:github --js-runtimes node:node \
                   --cookies cookies.txt \
-                  --extractor-args "youtube:player_client=$client;skip=webpage" \
+                  --socket-timeout 30 --extractor-args "youtube:player_client=$client;skip=webpage" \
                   $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
                   -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
                   "$URL" 2>&1 || true
@@ -188,7 +192,7 @@ jobs:
                 rm -rf downloads/*
                 yt-dlp --impersonate Chrome --user-agent "$UA" --restrict-filenames --yes-playlist --ignore-errors \
                   --remote-components ejs:github --js-runtimes node:node \
-                  --extractor-args "youtube:player_client=$client;skip=webpage" \
+                  --socket-timeout 30 --extractor-args "youtube:player_client=$client;skip=webpage" \
                   $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
                   -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
                   "$URL" 2>&1 || true
@@ -220,7 +224,7 @@ jobs:
           else
             echo "📺 Non-YouTube platform - using cookies for auth"
             if [ -f cookies.txt ] && [ -s cookies.txt ] && head -n1 cookies.txt | grep -q "Netscape HTTP Cookie File"; then
-              yt-dlp --impersonate Chrome --restrict-filenames --yes-playlist --ignore-errors \
+              timeout 180 yt-dlp --impersonate Chrome --restrict-filenames --yes-playlist --ignore-errors --socket-timeout 30 \
                 --remote-components ejs:github \
                 --cookies cookies.txt \
                 $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
@@ -228,7 +232,7 @@ jobs:
                 "$URL" 2>&1 || true
             else
               echo "⚠️ No valid cookies - trying without auth"
-              yt-dlp --impersonate Chrome --restrict-filenames --yes-playlist --ignore-errors \
+              timeout 180 yt-dlp --impersonate Chrome --restrict-filenames --yes-playlist --ignore-errors --socket-timeout 30 \
                 --remote-components ejs:github \
                 $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
                 -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
@@ -252,15 +256,17 @@ jobs:
             fi
           fi
 
-          # Instagram gallery fallback (media-downloader ability): if no video, get images
+          # Instagram gallery fallback: if no video, try images (with 30s timeout, fail-fast on 429)
           if [ ! -s filelist.txt ] && echo "$URL" | grep -qE 'instagram\.com'; then
             echo "📸 No video found - trying Instagram gallery (gallery-dl)..."
             rm -rf downloads
             mkdir -p downloads
+            # gallery-dl 429 = Instagram blocked/rate-limited. Fail fast, do not loop 4 mins.
+            export GALLERYDL_TIMEOUT=30
             if [ -f cookies.txt ] && [ -s cookies.txt ] && head -n1 cookies.txt | grep -q "Netscape HTTP Cookie File"; then
-              gallery-dl --cookies cookies.txt -D downloads -o "filename={id}_{num:02}.{extension}" "$URL" 2>&1 || true
+              timeout 90 gallery-dl --cookies cookies.txt --retries 1 --range 1-5 -D downloads -o "filename={id}_{num:02}.{extension}" "$URL" 2>&1 || echo "⚠️ gallery-dl failed (likely 429/expired cookies)"
             else
-              gallery-dl -D downloads -o "filename={id}_{num:02}.{extension}" "$URL" 2>&1 || true
+              timeout 90 gallery-dl --retries 1 --range 1-5 -D downloads -o "filename={id}_{num:02}.{extension}" "$URL" 2>&1 || echo "⚠️ gallery-dl failed (no cookies or 429)"
             fi
             find downloads -mindepth 2 -type f -exec mv {} downloads/ \; 2>/dev/null || true
             ls -1 downloads/ 2>/dev/null > filelist.txt || true
@@ -486,6 +492,23 @@ jobs:
               "https://api.telegram.org/bot$BOT_TOKEN/sendMessage"
             echo "Summary sent"
           fi
+
+      - name: Notify Failure to Telegram
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          CHAT_ID: ${{ github.event.inputs.chat_id || github.event.client_payload.chat_id || secrets.TG_CHAT_ID }}
+          URL: ${{ steps.resolve.outputs.url || github.event.client_payload.url || inputs.url }}
+        shell: bash
+        run: |
+          LOG_TAIL=$(tail -c 3500 <<< "Instagram: check cookies. YouTube: check yt-dlp. FB: check cookies." || true)
+          MSG="❌ Download FAILED for: $URL
+
+Ask Albedo to run: refresh-cookies (or send new link after 2 mins).
+
+Check: https://github.com/ana-joker/yt2telegram/actions"
+          curl -s -F "chat_id=$CHAT_ID" -F "text=$MSG" "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" || true
+          echo "Failure notification sent to $CHAT_ID"
 
       - name: Cleanup
         if: always()

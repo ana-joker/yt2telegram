@@ -1,4 +1,4 @@
-#!/bin/bash
+﻿#!/bin/bash
 # Trigger Video Downloader pipeline (YouTube, Instagram, Facebook, Reddit, X/Twitter)
 # Usage: ./trigger.sh <url> [caption] [max_videos] [mode]
 #   mode: video (default) | audio (MP3 320kbps)
@@ -22,7 +22,7 @@ if [ -z "$URL" ]; then
     exit 1
 fi
 
-echo "📥 Triggering download for: $URL"
+echo "Triggering download for: $URL"
 echo "   Caption: $CAPTION"
 echo "   Max videos: $MAX"
 echo "   Mode: $MODE"
@@ -35,8 +35,8 @@ gh workflow run "Video Downloader" \
     --field mode="$MODE"
 
 if [ $? -eq 0 ]; then
-    echo "✅ Pipeline triggered! Video arriving in your Telegram in ~1-2 min."
+    echo "Pipeline triggered! Video arriving in your Telegram in ~1-2 min."
     echo "   View at: https://github.com/ana-joker/yt2telegram/actions"
 else
-    echo "❌ Failed. Check gh auth status."
+    echo "Failed. Check gh auth status."
 fi
