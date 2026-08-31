@@ -1,4 +1,4 @@
-# refresh_cookies.ps1 — SELF-HEALING COOKIE REFRESH (zero-kill)
+﻿# refresh_cookies.ps1 — SELF-HEALING COOKIE REFRESH (zero-kill)
 # Run this WEEKLY or whenever Instagram/YouTube starts failing.
 # It extracts FRESH cookies from LIVE Edge (no restart) and pushes to GitHub.
 #
@@ -26,7 +26,7 @@ Write-Host "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 try {
   $secretInfo = gh secret list --repo $Repo 2>&1 | Select-String "YT_COOKIES"
   Write-Host "Current YT_COOKIES: $secretInfo" -ForegroundColor DarkGray
-  if ($secretInfo -match "2026-08-13") { Write-Host "⚠️ Secret is STALE (2026-08-13) — needs refresh!" -ForegroundColor Yellow }
+  if ($secretInfo -match "2026-08-13") { Write-Host "[WARN] Secret is STALE (2026-08-13) — needs refresh!" -ForegroundColor Yellow }
 } catch { Write-Host "Could not check GH secret age" -ForegroundColor Yellow }
 
 # 2. Extract LIVE cookies via Playwright storageState (zero-kill)
@@ -44,7 +44,7 @@ if ($needsExtract) {
   Write-Host "  python C:\Users\ahmed\.config\opencode\skills\cookies-export\scripts\edge_live_mcp.py --snippet" -ForegroundColor DarkGray
   Write-Host "Then via playwright-edge_browser_run_code_unsafe run storageState snippet" -ForegroundColor DarkGray
   Write-Host "For now attempting to reuse last live_state.json if exists..." -ForegroundColor Yellow
-  if (-not (Test-Path $statePath)) { Write-Host "❌ No live_state.json found. Extract first!" -ForegroundColor Red; exit 1 }
+  if (-not (Test-Path $statePath)) { Write-Host "[FAIL] No live_state.json found. Extract first!" -ForegroundColor Red; exit 1 }
 }
 
 # 3. Convert state -> netscape files
@@ -65,7 +65,7 @@ foreach ($file in @(
   if (Test-Path $file) {
     Get-Content $file -Encoding ascii | Where-Object { $_ -match "`t" -and $_ -notmatch "^#" } | Add-Content $combined -Encoding ascii
     Write-Host "  + $(Split-Path $file -Leaf): $((Get-Content $file | Where-Object { $_ -match "`t" } | Measure-Object -Line).Lines) cookies" -ForegroundColor DarkGray
-  } else { Write-Host "  ⚠️ Missing $file" -ForegroundColor Yellow }
+  } else { Write-Host "  [WARN] Missing $file" -ForegroundColor Yellow }
 }
 $lines = (Get-Content $combined | Measure-Object -Line).Lines
 Write-Host "Combined: $lines lines -> $combined" -ForegroundColor Green
@@ -74,12 +74,12 @@ Write-Host "Combined: $lines lines -> $combined" -ForegroundColor Green
 $hasIG = Select-String -Path $combined -Pattern "sessionid" -Quiet
 $hasYT = Select-String -Path $combined -Pattern "LOGIN_INFO" -Quiet
 $hasFB = Select-String -Path $combined -Pattern "c_user" -Quiet
-if (!$hasIG) { Write-Host "❌ Instagram sessionid MISSING — Instagram will fail!" -ForegroundColor Red }
-else { Write-Host "✅ Instagram sessionid present" -ForegroundColor Green }
-if (!$hasYT) { Write-Host "⚠️ YouTube LOGIN_INFO missing — YouTube may fail on runner" -ForegroundColor Yellow }
-else { Write-Host "✅ YouTube LOGIN_INFO present" -ForegroundColor Green }
-if (!$hasFB) { Write-Host "⚠️ Facebook c_user missing" -ForegroundColor Yellow }
-else { Write-Host "✅ Facebook c_user present" -ForegroundColor Green }
+if (!$hasIG) { Write-Host "[FAIL] Instagram sessionid MISSING — Instagram will fail!" -ForegroundColor Red }
+else { Write-Host "[OK] Instagram sessionid present" -ForegroundColor Green }
+if (!$hasYT) { Write-Host "[WARN] YouTube LOGIN_INFO missing — YouTube may fail on runner" -ForegroundColor Yellow }
+else { Write-Host "[OK] YouTube LOGIN_INFO present" -ForegroundColor Green }
+if (!$hasFB) { Write-Host "[WARN] Facebook c_user missing" -ForegroundColor Yellow }
+else { Write-Host "[OK] Facebook c_user present" -ForegroundColor Green }
 if (!$hasIG -or !$hasYT) { Write-Host "Aborting push due to missing critical cookies" -ForegroundColor Red; exit 1 }
 
 # 5. Base64 + push
@@ -93,13 +93,13 @@ if ($Push) {
   Write-Host "`nPushing to GH secret YT_COOKIES..." -ForegroundColor Cyan
   $b64 | gh secret set YT_COOKIES --repo $Repo 2>&1 | Write-Host
   if ($LASTEXITCODE -eq 0) {
-    Write-Host "✅ YT_COOKIES updated!" -ForegroundColor Green
+    Write-Host "[OK] YT_COOKIES updated!" -ForegroundColor Green
     gh secret list --repo $Repo 2>&1 | Write-Host
     Copy-Item $combined "$Gemini\combined_cookies.txt" -Force
     Write-Host "Backup updated: $Gemini\combined_cookies.txt" -ForegroundColor DarkGray
     # Notify via TG (optional)
-    # curl -s -F "chat_id=809632408" -F "text=✅ Cookies auto-refreshed $(Get-Date -Format 'yyyy-MM-dd HH:mm')" "https://api.telegram.org/bot$env:TG_BOT_TOKEN/sendMessage" | Out-Null
-  } else { Write-Host "❌ GH push failed!" -ForegroundColor Red; exit 1 }
+    # curl -s -F "chat_id=809632408" -F "text=[OK] Cookies auto-refreshed $(Get-Date -Format 'yyyy-MM-dd HH:mm')" "https://api.telegram.org/bot$env:TG_BOT_TOKEN/sendMessage" | Out-Null
+  } else { Write-Host "[FAIL] GH push failed!" -ForegroundColor Red; exit 1 }
 } else {
   Write-Host "`nDry-run done. Add -Push to actually update GH secret." -ForegroundColor Yellow
   Write-Host "  powershell -File refresh_cookies.ps1 -Push" -ForegroundColor White
