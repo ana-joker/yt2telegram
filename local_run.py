@@ -149,9 +149,35 @@ def normalize(src, workdir):
              "-c:v", "libx264", "-preset", "fast", "-crf", "23",
              "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
              "-movflags", "+faststart",
-             "-vf", "scale='min(1920,iw)':min'(1080,ih)':force_original_aspect_ratio=decrease",
+             "-vf", scale_filter(src, 1080),
              str(out)])
     return out if out.exists() and out.stat().st_size > 0 else src
+
+
+def scale_filter(src, cap):
+    """Build a COMMA-FREE scale filter with the cap height computed up front.
+
+    The previous inline form  scale='min(1280,iw)':min'(720,ih)':...  had
+    mangled quoting: the filter graph resolved to 0x0 dimensions, libx264
+    aborted with "Could not open encoder before EOF" and ffmpeg wrote a
+    ZERO-BYTE file (=> Telegram: "file must be non-empty"). Computing the
+    target height in Python removes all filter-graph quoting hazards and
+    guarantees we never upscale (cap = min(cap, source_height)).
+    """
+    r = run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(src)])
+    h = 0
+    try:
+        parts = (r.stdout or "").strip().split("x")
+        if len(parts) >= 2:
+            h = int(parts[1])
+    except Exception:
+        h = 0
+    if cap % 2:
+        cap -= 1
+    if h and h < cap:
+        cap = h - (h % 2) or 2
+    return "scale=-2:%d" % max(cap, 2)
 
 
 def compress(path, workdir):
@@ -159,21 +185,31 @@ def compress(path, workdir):
     if size <= MAX_UPLOAD:
         return path
     log("[compress] %.1f MB > 48MB" % (size / 1048576))
+
+    def attempt(out, crf, cap, abr):
+        vf = scale_filter(path, cap)
+        log("[compress] vf=%s crf=%s abr=%s" % (vf, crf, abr))
+        r = run(["ffmpeg", "-y", "-i", str(path), "-c:v", "libx264",
+                 "-preset", "fast", "-crf", str(crf),
+                 "-c:a", "aac", "-b:a", abr, "-movflags", "+faststart",
+                 "-vf", vf, str(out)])
+        ok = out.exists() and out.stat().st_size > 0
+        if not ok:
+            log("[compress] FAILED -> %s" % out.name)
+            for t in (r.stderr or "").strip().splitlines()[-4:]:
+                log("      %s" % t)
+        return ok
+
     p1 = Path(workdir) / (Path(path).stem + "_c1.mp4")
-    run(["ffmpeg", "-y", "-i", str(path), "-c:v", "libx264", "-crf", "30",
-         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-         "-vf", "scale='min(1280,iw)':min'(720,ih)':force_original_aspect_ratio=decrease",
-         str(p1)])
-    if p1.exists() and p1.stat().st_size <= MAX_UPLOAD:
+    if attempt(p1, 30, 720, "128k") and p1.stat().st_size <= MAX_UPLOAD:
         log("[compress] pass1 ok -> %.1f MB" % (p1.stat().st_size / 1048576))
         return str(p1)
     log("[compress] pass1 still over limit -> pass2 480p")
     p2 = Path(workdir) / (Path(path).stem + "_c2.mp4")
-    run(["ffmpeg", "-y", "-i", str(path), "-c:v", "libx264", "-crf", "35",
-         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
-         "-vf", "scale='min(854,iw)':min'(480,ih)':force_original_aspect_ratio=decrease",
-         str(p2)])
-    return str(p2) if p2.exists() else path
+    if attempt(p2, 35, 480, "96k"):
+        log("[compress] pass2 -> %.1f MB" % (p2.stat().st_size / 1048576))
+        return str(p2)
+    return path
 
 
 def upload(path, caption, chat_id, mode):

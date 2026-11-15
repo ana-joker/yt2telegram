@@ -308,6 +308,22 @@ jobs:
           # Every file must end up as 8-bit H.264 yuv420p MP4 with faststart, exactly
           # like media-downloader's proven local pipeline (libx264 always re-encode).
           echo "🎬 Normalizing all files to H.264/yuv420p for Telegram..."
+
+          # Comma-free scale filter. The old form
+          #   scale='min(1280,iw)':min'(720,ih)':force_original_aspect_ratio=decrease
+          # had mangled quoting -> filter resolved to 0x0 -> libx264 died with
+          # "Could not open encoder before EOF" and ffmpeg wrote a ZERO-BYTE file,
+          # which Telegram rejects with "Bad Request: file must be non-empty".
+          # Compute the cap height with ffprobe instead: no quoting, no upscaling.
+          scalef() {
+            local h cap=$2
+            h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1)
+            if [ -n "$h" ] && [ "$h" -lt "$cap" ] 2>/dev/null; then cap=$h; fi
+            cap=$((cap - cap % 2))
+            [ "$cap" -ge 2 ] || cap=2
+            echo "scale=-2:$cap"
+          }
+
           while IFS= read -r FILE; do
             FILEPATH="downloads/$FILE"
             [ -f "$FILEPATH" ] || continue
@@ -336,7 +352,7 @@ jobs:
               ffmpeg -y -i "$FILEPATH" \
                 -c:v libx264 -preset fast -crf 23 -pix_fmt yuv420p \
                 -c:a aac -b:a 128k -movflags +faststart \
-                -vf "scale='min(1920,iw)':min'(1080,ih)':force_original_aspect_ratio=decrease" \
+                -vf "$(scalef "$FILEPATH" 1080)" \
                 "$NORM" 2>&1 || true
             fi
 
@@ -360,6 +376,16 @@ jobs:
           MODE="${{ github.event.client_payload.mode || inputs.mode || 'video' }}"
           TOTAL=$(wc -l < filelist.txt)
           COUNT=1
+
+          # Comma-free scale filter (see Normalize step for the full explanation).
+          scalef() {
+            local h cap=$2
+            h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1)
+            if [ -n "$h" ] && [ "$h" -lt "$cap" ] 2>/dev/null; then cap=$h; fi
+            cap=$((cap - cap % 2))
+            [ "$cap" -ge 2 ] || cap=2
+            echo "scale=-2:$cap"
+          }
 
           while IFS= read -r FILE; do
             FILEPATH="downloads/$FILE"
@@ -441,12 +467,16 @@ jobs:
                   -c:v libx264 -crf 30 -pix_fmt yuv420p \
                   -c:a aac -b:a 128k \
                   -movflags +faststart \
-                  -vf "scale='min(1280,iw)':min'(720,ih)':force_original_aspect_ratio=decrease" \
+                  -vf "$(scalef "$FILEPATH" 720)" \
                   "$COMPRESSED" 2>&1
-                if [ -f "$COMPRESSED" ]; then
+                # -s (non-empty) not -f: a zero-byte ffmpeg output must NEVER
+                # overwrite the good original file (Telegram rejects empty files).
+                if [ -s "$COMPRESSED" ]; then
                   mv "$COMPRESSED" "$FILEPATH"
                   SIZE_BYTES=$(stat -c%s "$FILEPATH" 2>/dev/null || stat -f%z "$FILEPATH" 2>/dev/null || echo "0")
                   echo "Pass 1 done: $((SIZE_BYTES/1048576))MB"
+                else
+                  echo "Pass 1 produced an empty file - keeping original"
                 fi
                 # Pass 2: if still over 48MB, go harder (CRF 35, 480p)
                 if [ "$SIZE_BYTES" -gt 50331648 ]; then
@@ -455,12 +485,14 @@ jobs:
                     -c:v libx264 -crf 35 -pix_fmt yuv420p \
                     -c:a aac -b:a 96k \
                     -movflags +faststart \
-                    -vf "scale='min(854,iw)':min'(480,ih)':force_original_aspect_ratio=decrease" \
+                    -vf "$(scalef "$FILEPATH" 480)" \
                     "$COMPRESSED" 2>&1
-                  if [ -f "$COMPRESSED" ]; then
+                  if [ -s "$COMPRESSED" ]; then
                     mv "$COMPRESSED" "$FILEPATH"
                     SIZE_BYTES=$(stat -c%s "$FILEPATH" 2>/dev/null || stat -f%z "$FILEPATH" 2>/dev/null || echo "0")
                     echo "Pass 2 done: $((SIZE_BYTES/1048576))MB"
+                  else
+                    echo "Pass 2 produced an empty file - keeping pass 1 result"
                   fi
                 fi
               fi
