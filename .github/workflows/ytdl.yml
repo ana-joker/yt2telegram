@@ -52,8 +52,10 @@ jobs:
           pip install -q -U "yt-dlp[default,curl-cffi]" yt-dlp-ejs gallery-dl curl_cffi
           # Playwright drives ig_dl.py, the Instagram browser extractor. yt-dlp's
           # IG API endpoint was retired by Instagram (returns HTML, not JSON).
-          pip install -q playwright
-          python -m playwright install --with-deps chromium
+          # Non-fatal: if this fails only Instagram is affected, YouTube/FB still work.
+          pip install -q playwright || true
+          python -m playwright install --with-deps chromium || \
+            python -m playwright install chromium || true
           # Install Deno for YouTube n-challenge solving (EJS runtime)
           curl -fsSL https://deno.land/install.sh | sh -s -- -y
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
