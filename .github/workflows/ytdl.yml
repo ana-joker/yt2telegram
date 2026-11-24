@@ -36,6 +36,9 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Debug Event
         run: |
           echo "Event name: ${{ github.event_name }}"
