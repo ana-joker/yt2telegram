@@ -53,12 +53,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg jq zip
           pip install -q -U "yt-dlp[default,curl-cffi]" yt-dlp-ejs gallery-dl curl_cffi
-          # Playwright drives ig_dl.py, the Instagram browser extractor. yt-dlp's
-          # IG API endpoint was retired by Instagram (returns HTML, not JSON).
-          # Non-fatal: if this fails only Instagram is affected, YouTube/FB still work.
-          pip install -q playwright || true
-          python -m playwright install --with-deps chromium || \
-            python -m playwright install chromium || true
           # Install Deno for YouTube n-challenge solving (EJS runtime)
           curl -fsSL https://deno.land/install.sh | sh -s -- -y
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
@@ -243,10 +237,12 @@ jobs:
             # and downloads the complete MP4 from the CDN (which is not cookie-gated).
             if echo "$URL" | grep -qE 'instagram\.com'; then
               echo "📷 Instagram detected - using browser extractor (yt-dlp IG API is retired)"
+              pip install -q playwright || true
+              python3 -m playwright install chromium || true
               if [ -f cookies.txt ] && [ -s cookies.txt ]; then
-                python ig_dl.py --url "$URL" --cookies cookies.txt --out downloads || true
+                python3 ig_dl.py --url "$URL" --cookies cookies.txt --out downloads || true
               else
-                python ig_dl.py --url "$URL" --out downloads || true
+                python3 ig_dl.py --url "$URL" --out downloads || true
               fi
             fi
 

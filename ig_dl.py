@@ -240,10 +240,20 @@ def main() -> int:
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=not args.headed,
-                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
-            )
+            browser = None
+            for ch in ["chrome", None]:
+                try:
+                    kwargs = {
+                        "headless": not args.headed,
+                        "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+                    }
+                    if ch:
+                        kwargs["channel"] = ch
+                    browser = p.chromium.launch(**kwargs)
+                    break
+                except Exception:
+                    if ch is None:
+                        raise
             ctx = browser.new_context(user_agent=UA,
                                       viewport={"width": 1280, "height": 900},
                                       locale="en-US")
