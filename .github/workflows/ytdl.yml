@@ -50,6 +50,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg jq zip
           pip install -q -U "yt-dlp[default,curl-cffi]" yt-dlp-ejs gallery-dl curl_cffi
+          # Playwright drives ig_dl.py, the Instagram browser extractor. yt-dlp's
+          # IG API endpoint was retired by Instagram (returns HTML, not JSON).
+          pip install -q playwright
+          python -m playwright install --with-deps chromium
           # Install Deno for YouTube n-challenge solving (EJS runtime)
           curl -fsSL https://deno.land/install.sh | sh -s -- -y
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
@@ -219,7 +223,33 @@ jobs:
             fi
           else
             echo "📺 Non-YouTube platform - cookie attempt, then anonymous fallback"
-            if [ -f cookies.txt ] && [ -s cookies.txt ] && head -n1 cookies.txt | grep -q "Netscape HTTP Cookie File"; then
+
+            # ============ INSTAGRAM (2026-11-24 FIX) ============
+            # yt-dlp's Instagram extractor requests /api/v1/media/<id>/info/.
+            # Instagram now answers that with the SPA HTML instead of JSON, so
+            # EVERY instagram.com URL dies with:
+            #     ERROR: Failed to parse JSON (Expecting value: line 1 column 1)
+            # Cookies, yt-dlp version and User-Agent are all irrelevant - the JSON
+            # endpoint is gone for this account/region. gallery-dl hits the same
+            # dead endpoint ("HTTP redirect to home page").
+            #
+            # ig_dl.py drives a real browser, lets Instagram's own player fetch the
+            # reel, reads the DASH byte-range URL it uses, strips bytestart/byteend
+            # and downloads the complete MP4 from the CDN (which is not cookie-gated).
+            if echo "$URL" | grep -qE 'instagram\.com'; then
+              echo "📷 Instagram detected - using browser extractor (yt-dlp IG API is retired)"
+              if [ -f cookies.txt ] && [ -s cookies.txt ]; then
+                python ig_dl.py --url "$URL" --cookies cookies.txt --out downloads || true
+              else
+                python ig_dl.py --url "$URL" --out downloads || true
+              fi
+            fi
+
+            # Skip the yt-dlp/gallery-dl paths entirely if the browser extractor
+            # already produced files (it is the only thing that works for IG).
+            if [ -d "downloads" ] && [ -n "$(ls -A downloads/ 2>/dev/null)" ]; then
+              echo "✅ Browser extractor already produced files - skipping yt-dlp"
+            elif [ -f cookies.txt ] && [ -s cookies.txt ] && head -n1 cookies.txt | grep -q "Netscape HTTP Cookie File"; then
               echo "🍪 Attempt 1/2: authenticated (with cookies)"
               yt-dlp --impersonate Chrome --restrict-filenames --yes-playlist --ignore-errors \
                 --remote-components ejs:github \
@@ -245,7 +275,7 @@ jobs:
                 -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
                 "$URL" 2>&1 || true
             else
-              echo "✅ Authenticated download succeeded - skipping anonymous fallback"
+              echo "✅ Download already succeeded - skipping anonymous fallback"
             fi
           fi
 
@@ -545,7 +575,16 @@ jobs:
         shell: bash
         run: |
           URL="${{ steps.resolve.outputs.url || github.event.client_payload.url || inputs.url }}"
-          curl -s -F "chat_id=$CHAT_ID" -F "text=Download FAILED for $URL - run refresh_cookies.ps1 -Push" "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" || true
+          # Give platform-accurate advice: refreshing cookies cannot fix Instagram
+          # (its JSON API was retired) and cannot fix private/removed content.
+          if echo "$URL" | grep -qE 'instagram\.com'; then
+            HINT="Instagram: no downloadable media (private, audience-restricted, removed, or login wall). Cookies will NOT help - yt-dlp's IG endpoint is retired; ig_dl.py already tried the browser path."
+          elif echo "$URL" | grep -qE 'youtube\.com|youtu\.be'; then
+            HINT="YouTube: likely expired cookies or bot-wall - run refresh_cookies.ps1 -Push"
+          else
+            HINT="Check the run log. If the post is private/removed no cookies will help."
+          fi
+          curl -s -F "chat_id=$CHAT_ID" -F "text=Download FAILED for $URL - $HINT" "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" || true
 
       - name: Cleanup
         if: always()
