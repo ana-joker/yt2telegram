@@ -166,7 +166,7 @@ jobs:
                 echo "▶️ Trying youtube client: $client (with cookies)"
                 rm -rf downloads/*
                 yt-dlp --impersonate Chrome --user-agent "$UA" --restrict-filenames --yes-playlist --ignore-errors \
-                  --remote-components ejs:github --js-runtimes node:node \
+                  --remote-components ejs:github --js-runtimes deno \
                   --cookies cookies.txt \
                   --extractor-args "youtube:player_client=$client;skip=webpage" \
                   $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
@@ -190,7 +190,7 @@ jobs:
                 echo "▶️ Trying youtube client: $client (no cookies)"
                 rm -rf downloads/*
                 yt-dlp --impersonate Chrome --user-agent "$UA" --restrict-filenames --yes-playlist --ignore-errors \
-                  --remote-components ejs:github --js-runtimes node:node \
+                  --remote-components ejs:github --js-runtimes deno \
                   --extractor-args "youtube:player_client=$client;skip=webpage" \
                   $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
                   -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
@@ -209,7 +209,7 @@ jobs:
               if [ -f cookies.txt ] && [ -s cookies.txt ] && head -n1 cookies.txt | grep -q "Netscape HTTP Cookie File"; then
                 rm -rf downloads/*
                 yt-dlp --impersonate Chrome --user-agent "$UA" --restrict-filenames --yes-playlist --ignore-errors \
-                  --remote-components ejs:github --js-runtimes node:node \
+                  --remote-components ejs:github --js-runtimes deno \
                   --cookies cookies.txt \
                   $AUDIO_OPTS $ITEMS_ARG -f "$FORMAT" --merge-output-format mp4 \
                   -o "downloads/%(playlist_index)03d-%(title).80s.%(ext)s" \
@@ -238,7 +238,7 @@ jobs:
             if echo "$URL" | grep -qE 'instagram\.com'; then
               echo "📷 Instagram detected - using browser extractor (yt-dlp IG API is retired)"
               pip install -q playwright || true
-              python3 -m playwright install chromium || true
+              python3 -m playwright install chromium --only-shell || true
               if [ -f cookies.txt ] && [ -s cookies.txt ]; then
                 python3 ig_dl.py --url "$URL" --cookies cookies.txt --out downloads || true
               else
@@ -277,6 +277,26 @@ jobs:
                 "$URL" 2>&1 || true
             else
               echo "✅ Download already succeeded - skipping anonymous fallback"
+            fi
+
+            # ============ TIKTOK FALLBACK (TikWM API) ============
+            # GitHub runner Azure IPs are frequently blocked by TikTok.
+            if { [ ! -d "downloads" ] || [ -z "$(ls -A downloads/ 2>/dev/null)" ]; } && echo "$URL" | grep -qE 'tiktok\.com'; then
+              echo "🎵 TikTok yt-dlp failed - trying TikWM API fallback..."
+              python3 tiktok_dl.py --url "$URL" --mode "$MODE" --out downloads || true
+            fi
+
+            # ============ FACEBOOK BROWSER FALLBACK (Playwright) ============
+            # Group permalinks & share links often need real browser stream interception.
+            if { [ ! -d "downloads" ] || [ -z "$(ls -A downloads/ 2>/dev/null)" ]; } && echo "$URL" | grep -qE 'facebook\.com|fb\.watch|fb\.com'; then
+              echo "📘 Facebook yt-dlp failed - trying Playwright browser extractor..."
+              pip install -q playwright || true
+              python3 -m playwright install chromium --only-shell || true
+              if [ -f cookies.txt ] && [ -s cookies.txt ]; then
+                python3 fb_dl.py --url "$URL" --cookies cookies.txt --out downloads || true
+              else
+                python3 fb_dl.py --url "$URL" --out downloads || true
+              fi
             fi
           fi
 
@@ -579,11 +599,15 @@ jobs:
           # Give platform-accurate advice: refreshing cookies cannot fix Instagram
           # (its JSON API was retired) and cannot fix private/removed content.
           if echo "$URL" | grep -qE 'instagram\.com'; then
-            HINT="Instagram: no downloadable media (private, audience-restricted, removed, or login wall). Cookies will NOT help - yt-dlp's IG endpoint is retired; ig_dl.py already tried the browser path."
+            HINT="Instagram: no downloadable media (private, age-restricted with expired cookies, or removed). Run refresh_cookies.ps1 -Push if age-restricted."
           elif echo "$URL" | grep -qE 'youtube\.com|youtu\.be'; then
             HINT="YouTube: likely expired cookies or bot-wall - run refresh_cookies.ps1 -Push"
+          elif echo "$URL" | grep -qE 'tiktok\.com'; then
+            HINT="TikTok: video may be private/deleted or blocked on runner & TikWM fallback."
+          elif echo "$URL" | grep -qE 'facebook\.com|fb\.watch|fb\.com'; then
+            HINT="Facebook: post may be private/group-restricted or cookies expired - run refresh_cookies.ps1 -Push"
           else
-            HINT="Check the run log. If the post is private/removed no cookies will help."
+            HINT="Check the run log. If the post is private/removed/unsupported no cookies will help."
           fi
           curl -s -F "chat_id=$CHAT_ID" -F "text=Download FAILED for $URL - $HINT" "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" || true
 

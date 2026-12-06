@@ -72,13 +72,35 @@ SHORTCODE_RE = re.compile(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)")
 # cookies
 # --------------------------------------------------------------------------- #
 def load_netscape(path: str) -> list[dict]:
-    jar = http.cookiejar.MozillaCookieJar(path)
-    jar.load(ignore_discard=True, ignore_expires=True)
-    return [{
-        "name": c.name, "value": c.value, "domain": c.domain,
-        "path": c.path or "/", "secure": bool(c.secure),
-        "httpOnly": False, "expires": c.expires or -1,
-    } for c in jar]
+    cookies: list[dict] = []
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            http_only = s.startswith("#HttpOnly_")
+            if s.startswith("#") and not http_only:
+                continue
+            if http_only:
+                s = s[len("#HttpOnly_"):]
+            parts = s.split("\t")
+            if len(parts) < 7:
+                continue
+            domain, _flag, cpath, secure, expires, name, value = parts[:7]
+            try:
+                exp = int(expires)
+            except ValueError:
+                exp = -1
+            cookies.append({
+                "name": name,
+                "value": value,
+                "domain": domain,
+                "path": cpath or "/",
+                "secure": secure.upper() == "TRUE",
+                "httpOnly": http_only,
+                "expires": exp if exp > 0 else -1,
+            })
+    return cookies
 
 
 def load_json_cookies(path: str) -> list[dict]:
@@ -233,12 +255,12 @@ def main() -> int:
     m = SHORTCODE_RE.search(args.url)
     want_code = m.group(1) if m else None
 
-    streams: list[dict] = []   # DASH byte-range streams observed
-    images: dict = {}
-    page_duration: float | None = None
-    body = ""
-
-    try:
+    def try_fetch(target_url: str, use_cookies: list[dict]) -> tuple[list[dict], dict, float | None, str, str]:
+        s_list: list[dict] = []
+        img_map: dict = {}
+        p_dur: float | None = None
+        p_body = ""
+        final_u = target_url
         with sync_playwright() as p:
             browser = None
             for ch in ["chrome", None]:
@@ -257,13 +279,13 @@ def main() -> int:
             ctx = browser.new_context(user_agent=UA,
                                       viewport={"width": 1280, "height": 900},
                                       locale="en-US")
-            if cookies:
+            if use_cookies:
                 ctx.add_cookies([{
                     "name": c["name"], "value": c["value"], "domain": c["domain"],
                     "path": c["path"], "secure": c["secure"],
                     "httpOnly": c["httpOnly"],
                     "expires": c["expires"] if c["expires"] and c["expires"] > 0 else -1,
-                } for c in cookies])
+                } for c in use_cookies])
 
             page = ctx.new_page()
 
@@ -273,7 +295,7 @@ def main() -> int:
                     ct = resp.headers.get("content-type") or ""
                     if ct.startswith("video/") and "bytestart" in u:
                         info = efg_info(u)
-                        streams.append({
+                        s_list.append({
                             "url": u,
                             "base": strip_range(u),
                             "dur": duration_hint(u),
@@ -283,32 +305,65 @@ def main() -> int:
                     elif "graphql" in u or "/api/" in u:
                         if "json" in ct:
                             try:
-                                harvest(resp.json(), images, want_code)
+                                harvest(resp.json(), img_map, want_code)
                             except Exception:
                                 pass
                 except Exception:
                     pass
 
             page.on("response", on_response)
-            print(f"[ig_dl] navigating: {args.url}", flush=True)
-            page.goto(args.url, wait_until="domcontentloaded", timeout=args.timeout * 1000)
+            print(f"[ig_dl] navigating: {target_url} (cookies={len(use_cookies)})", flush=True)
+            page.goto(target_url, wait_until="domcontentloaded", timeout=args.timeout * 1000)
+            final_u = page.url
 
             waited = 0
-            while waited < args.timeout and not streams:
+            while waited < args.timeout and not s_list:
                 page.wait_for_timeout(1000)
                 waited += 1
+                # Fail fast if we clearly hit a login/age wall with no video element
+                if waited in (6, 12) and not s_list:
+                    try:
+                        has_vid = page.evaluate("() => !!document.querySelector('video')")
+                        txt = page.evaluate("() => document.body ? document.body.innerText.slice(0,300) : ''")
+                        if not has_vid and any(k in txt for k in ("Continue", "Log in", "Log In", "Age-restricted")):
+                            break
+                    except Exception:
+                        pass
 
             try:
-                page_duration = page.evaluate(
+                p_dur = page.evaluate(
                     "() => { const v = document.querySelector('video'); return v ? v.duration : null; }")
             except Exception:
-                page_duration = None
-            body = page.evaluate(
+                p_dur = None
+            p_body = page.evaluate(
                 "() => document.body ? document.body.innerText.slice(0,400) : ''")
 
             page.close()
             ctx.close()
             browser.close()
+        return s_list, img_map, p_dur, p_body, final_u
+
+    streams: list[dict] = []
+    images: dict = {}
+    page_duration: float | None = None
+    body = ""
+
+    attempts: list[tuple[str, list[dict]]] = []
+    if cookies:
+        attempts.append((args.url, cookies))
+    attempts.append((args.url, []))
+    if want_code:
+        attempts.append((f"https://www.instagram.com/reel/{want_code}/embed/", []))
+
+    try:
+        for attempt_url, attempt_cookies in attempts:
+            streams, images, page_duration, body, final_url = try_fetch(attempt_url, attempt_cookies)
+            if not want_code:
+                m2 = SHORTCODE_RE.search(final_url)
+                if m2:
+                    want_code = m2.group(1)
+            if streams or images:
+                break
     except Exception as e:
         print(f"[ig_dl] FATAL: browser error: {type(e).__name__}: {e}", flush=True)
         return 3
