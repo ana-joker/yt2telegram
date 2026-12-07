@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -111,7 +112,14 @@ def main() -> int:
             page.goto(args.url, wait_until="domcontentloaded", timeout=args.timeout * 1000)
 
             waited = 0
-            while waited < args.timeout and not found:
+            first_at = None
+            while waited < args.timeout:
+                if len(found) >= 2:
+                    break
+                if found and first_at is None:
+                    first_at = waited
+                if first_at is not None and (waited - first_at) >= 3:
+                    break
                 page.wait_for_timeout(1000)
                 waited += 1
                 if waited == 5:
@@ -156,6 +164,52 @@ def main() -> int:
             size = download(u, dest)
             head = open(dest, "rb").read(16)
             if size >= 20000 and b"ftyp" in head:
+                # If video-only DASH stream, try muxing an audio-only candidate
+                has_audio = False
+                try:
+                    pr = subprocess.run(
+                        ["ffprobe", "-v", "error", "-select_streams", "a",
+                         "-show_entries", "stream=codec_name", "-of", "csv=p=0", dest],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    has_audio = bool(pr.stdout.strip())
+                except Exception:
+                    pass
+                if not has_audio:
+                    for au_url, _ in reversed(candidates):
+                        if au_url == u:
+                            continue
+                        aud_tmp = os.path.join(args.out, f"fb_{idx}_aud.m4a")
+                        mux_tmp = os.path.join(args.out, f"fb_{idx}_mux.mp4")
+                        try:
+                            asz = download(au_url, aud_tmp)
+                            if asz > 1000:
+                                ap = subprocess.run(
+                                    ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
+                                     "-of", "csv=p=0", aud_tmp],
+                                    capture_output=True, text=True, timeout=10,
+                                )
+                                stypes = ap.stdout.strip().splitlines()
+                                if "audio" in stypes and "video" not in stypes:
+                                    mr = subprocess.run(
+                                        ["ffmpeg", "-y", "-i", dest, "-i", aud_tmp,
+                                         "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", mux_tmp],
+                                        capture_output=True, text=True, timeout=60,
+                                    )
+                                    if mr.returncode == 0 and os.path.exists(mux_tmp) and os.path.getsize(mux_tmp) > 20000:
+                                        os.replace(mux_tmp, dest)
+                                        size = os.path.getsize(dest)
+                                        print(f"[fb_dl] muxed DASH audio into fb_{idx}.mp4", flush=True)
+                                        break
+                        except Exception:
+                            pass
+                        finally:
+                            for tmpf in (aud_tmp, mux_tmp):
+                                if os.path.exists(tmpf):
+                                    try:
+                                        os.remove(tmpf)
+                                    except OSError:
+                                        pass
                 print(f"[fb_dl] OK fb_{idx}.mp4 ({size/1048576:.2f} MB)", flush=True)
                 return 0
             os.remove(dest)

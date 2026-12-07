@@ -57,6 +57,7 @@ import http.cookiejar
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -317,7 +318,16 @@ def main() -> int:
             final_u = page.url
 
             waited = 0
-            while waited < args.timeout and not s_list:
+            first_stream_at = None
+            while waited < args.timeout:
+                has_vid_stream = any(not s["audio"] for s in s_list)
+                has_aud_stream = any(s["audio"] for s in s_list)
+                if has_vid_stream and has_aud_stream:
+                    break
+                if s_list and first_stream_at is None:
+                    first_stream_at = waited
+                if first_stream_at is not None and (waited - first_stream_at) >= 3:
+                    break
                 page.wait_for_timeout(1000)
                 waited += 1
                 # Fail fast if we clearly hit a login/age wall with no video element
@@ -370,10 +380,9 @@ def main() -> int:
 
     print(f"[ig_dl] streams={len(streams)} page_duration={page_duration}", flush=True)
 
-    # ---- choose the stream that belongs to the requested reel --------------
-    # Audio DASH tracks are separate and would give a tiny silent file, so they
-    # are dropped first; then match the page duration; then take the best bitrate.
+    # ---- choose the video & audio streams for the requested reel ----------
     video_streams = [s for s in streams if not s["audio"]]
+    audio_streams = [s for s in streams if s["audio"]]
     chosen = None
     if video_streams:
         pool = video_streams
@@ -383,6 +392,17 @@ def main() -> int:
             if near:
                 pool = near
         chosen = max(pool, key=lambda s: s["bitrate"])
+
+    chosen_audio = None
+    if chosen and audio_streams:
+        apool = audio_streams
+        target_dur = page_duration or chosen.get("dur")
+        if target_dur:
+            anear = [s for s in apool
+                     if s["dur"] is not None and abs(s["dur"] - target_dur) < 1.5]
+            if anear:
+                apool = anear
+        chosen_audio = max(apool, key=lambda s: s["bitrate"])
 
     if args.debug:
         for s in streams[:8]:
@@ -412,6 +432,43 @@ def main() -> int:
                       flush=True)
                 os.remove(dest)
             else:
+                # Check if the video stream already has audio; if not, mux chosen_audio
+                has_audio = False
+                try:
+                    pr = subprocess.run(
+                        ["ffprobe", "-v", "error", "-select_streams", "a",
+                         "-show_entries", "stream=codec_name", "-of", "csv=p=0", dest],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    has_audio = bool(pr.stdout.strip())
+                except Exception:
+                    pass
+
+                if not has_audio and chosen_audio:
+                    aud_tmp = os.path.join(args.out, f"{code}_aud.m4a")
+                    mux_tmp = os.path.join(args.out, f"{code}_mux.mp4")
+                    try:
+                        asize = download(chosen_audio["base"], aud_tmp)
+                        if asize > 1000:
+                            mr = subprocess.run(
+                                ["ffmpeg", "-y", "-i", dest, "-i", aud_tmp,
+                                 "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", mux_tmp],
+                                capture_output=True, text=True, timeout=60,
+                            )
+                            if mr.returncode == 0 and os.path.exists(mux_tmp) and os.path.getsize(mux_tmp) > 20000:
+                                os.replace(mux_tmp, dest)
+                                size = os.path.getsize(dest)
+                                print(f"[ig_dl] muxed DASH audio into {code}.mp4", flush=True)
+                    except Exception as me:
+                        print(f"[ig_dl] audio mux warning: {me}", flush=True)
+                    finally:
+                        for tmpf in (aud_tmp, mux_tmp):
+                            if os.path.exists(tmpf):
+                                try:
+                                    os.remove(tmpf)
+                                except OSError:
+                                    pass
+
                 print(f"[ig_dl] OK {code}.mp4 ({size/1048576:.2f} MB, "
                       f"dur~{chosen['dur']}s)", flush=True)
                 saved += 1
