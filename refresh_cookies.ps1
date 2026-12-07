@@ -58,8 +58,8 @@ $OUT_B64 = Join-Path $OutDir "combined_b64.txt"
 $IG_PROBE = "https://www.instagram.com/reel/Dewm7FeRErn/"
 $IG_DOMAIN = "instagram.com"
 
-$KEEP_DOMAINS = @("youtube.com", "instagram.com", "facebook.com", "reddit.com",
-                  "tiktok.com", "x.com", "twitter.com")
+# Security: NEVER export personal Meta (instagram.com / facebook.com) sessions to cloud runners.
+$KEEP_DOMAINS = @("youtube.com", "reddit.com", "tiktok.com", "x.com", "twitter.com")
 
 function Write-Head($t) { Write-Host "`n=== $t ===" -ForegroundColor Cyan }
 
@@ -192,47 +192,12 @@ if (-not $fmtOk) {
 Write-Host "  [OK] format valid" -ForegroundColor Green
 
 # --------------------------------------------------- 5. LIVE auth validation
-Write-Head "4. Live auth probe (yt-dlp with vs without cookies)"
-$exclude = @()
+Write-Head "4. Live auth probe (YouTube)"
+Write-Host "  [INFO] instagram.com & facebook.com excluded (ban prevention)" -ForegroundColor DarkGray
 
 if ($SkipValidate) {
   Write-Host "[SKIP] -SkipValidate passed - shipping UNVERIFIED cookies" -ForegroundColor Yellow
 } else {
-  $withCk = Test-Ytdlp @("--cookies", $OUT_COMBINED) $IG_PROBE
-  $anon   = Test-Ytdlp @() $IG_PROBE
-
-  Write-Host "  Instagram, with cookies : $(if($withCk.Ok){'PASS'}else{'FAIL'})" -ForegroundColor $(if($withCk.Ok){'Green'}else{'Red'})
-  Write-Host "  Instagram, anonymous    : $(if($anon.Ok){'PASS'}else{'FAIL'})" -ForegroundColor $(if($anon.Ok){'Green'}else{'Red'})
-
-  if ($withCk.Ok) {
-    Write-Host "  [OK] Instagram session is ALIVE - keeping IG cookies" -ForegroundColor Green
-  } elseif ($anon.Ok) {
-    # The exact production failure mode: dead session > login wall, anon fine.
-    Write-Host "  [DEAD] Instagram cookies are POISON (anon works, authenticated does not)." -ForegroundColor Red
-    Write-Host "         Edge is NOT logged in to Instagram (no valid sessionid)." -ForegroundColor Yellow
-    Write-Host "         => DROPPING instagram.com from the bundle so requests stay anonymous." -ForegroundColor Yellow
-    Write-Host "         To restore IG auth: sign in at instagram.com in Edge, re-extract, rerun." -ForegroundColor Yellow
-    $exclude += $IG_DOMAIN
-
-    $build = Build-Netscape $stateObj.cookies $exclude $OUT_COMBINED
-    Write-Host "  rebuilt without IG: $($build.Lines) lines, kept: $((($build.PerDomain.Keys | Sort-Object) -join ', '))" -ForegroundColor DarkGray
-    if (-not (Test-CookieFormat $OUT_COMBINED)) {
-      Write-Host "[FAIL] rebuilt bundle failed self-test - NOT pushing" -ForegroundColor Red
-      exit 1
-    }
-    # Sanity: anonymous must still work with the bundle (dead cookies gone)
-    $recheck = Test-Ytdlp @("--cookies", $OUT_COMBINED) $IG_PROBE
-    Write-Host "  Instagram, cleaned bundle: $(if($recheck.Ok){'PASS'}else{'FAIL'})" -ForegroundColor $(if($recheck.Ok){'Green'}else{'Red'})
-    if (-not $recheck.Ok) {
-      Write-Host "[WARN] cleaned bundle still fails - likely 429 rate limiting, not cookies." -ForegroundColor Yellow
-      if (-not $Force) { Write-Host "       Re-run later, or pass -Force." -ForegroundColor Yellow; exit 1 }
-    }
-  } else {
-    Write-Host "  [WARN] both paths failed - Instagram is rate-limiting (429) or access-restricted." -ForegroundColor Yellow
-    Write-Host "         Cannot distinguish dead cookies from a 429." -ForegroundColor Yellow
-    if (-not $Force) { Write-Host "         Re-run later, or pass -Force." -ForegroundColor Yellow; exit 1 }
-    Write-Host "  [FORCE] proceeding" -ForegroundColor Yellow
-  }
 
   # --- YouTube advisory (documented 'LOGGED_IN' probe from the skill) --------
   # Not a drop-trigger: the workflow has a no-cookie android/ios PATH 2 for

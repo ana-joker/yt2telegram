@@ -358,12 +358,12 @@ def main() -> int:
     page_duration: float | None = None
     body = ""
 
-    attempts: list[tuple[str, list[dict]]] = []
-    if cookies:
-        attempts.append((args.url, cookies))
-    attempts.append((args.url, []))
+    # Anonymous-first: never expose personal IG sessions for public reels
+    attempts: list[tuple[str, list[dict]]] = [(args.url, [])]
     if want_code:
         attempts.append((f"https://www.instagram.com/reel/{want_code}/embed/", []))
+    if cookies:
+        attempts.append((args.url, cookies))
 
     try:
         for attempt_url, attempt_cookies in attempts:
